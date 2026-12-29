@@ -152,6 +152,59 @@
     from { opacity: 0; transform: translateY(14px); }
     to { opacity: 1; transform: translateY(0); }
   }
+
+  /* ---------- search ---------- */
+  .search-bar { display: flex; gap: 10px; margin: 16px 0 4px; }
+  .search-bar input {
+    flex: 1; min-width: 0;
+    padding: 12px 16px;
+    font: inherit; font-size: 15px;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    outline: none;
+    -webkit-appearance: none; appearance: none;
+    transition: border-color .2s ease, box-shadow .2s ease;
+  }
+  .search-bar input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(59, 91, 253, .15); }
+  .search-bar button {
+    flex: none;
+    padding: 0 22px;
+    font: inherit; font-size: 15px; font-weight: 600;
+    color: #fff; background: var(--ink);
+    border: 0; border-radius: 12px; cursor: pointer;
+    transition: background .2s ease;
+  }
+  .search-bar button:hover { background: var(--accent); }
+  .search-bar button:disabled { opacity: .55; cursor: default; }
+  .search-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 26px; }
+  .status { flex: 1 1 180px; min-width: 0; font-size: 14px; color: var(--muted); }
+  .hint { margin-top: 12px; font-size: 12.5px; color: #8a909c; }
+  .results {
+    list-style: none; margin: 6px 0 0; padding: 0;
+    max-height: 380px; overflow-y: auto;
+    border-top: 1px solid var(--line);
+  }
+  .results[hidden] { display: none; }
+  .results li { padding: 12px 2px; border-bottom: 1px solid var(--line); }
+  .results li:last-child { border-bottom: 0; }
+  .result-title { font-weight: 700; color: var(--ink); border-bottom: 0; }
+  .result-title:hover { color: var(--accent); }
+  .result-desc { margin: 4px 0 2px; font-size: 14px; color: var(--muted); }
+  .result-meta { font-size: 12.5px; color: #8a909c; margin-bottom: 8px; }
+  .file-link { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; border-bottom: 0; word-break: break-all; }
+  .mini {
+    flex: none;
+    white-space: nowrap;
+    padding: 4px 12px; font: inherit; font-size: 12.5px; font-weight: 600;
+    color: var(--accent); background: var(--accent-soft);
+    border: 1px solid #d9e0ff; border-radius: 999px; cursor: pointer;
+    transition: background .2s ease, border-color .2s ease;
+  }
+  .mini:hover { background: #e2e8ff; border-color: #c3ceff; }
+  .mini[hidden] { display: none; }
+
   @media (max-width: 680px) {
     .wrap { padding: 48px 18px 40px; }
     .grid { grid-template-columns: minmax(0, 1fr); }
@@ -196,8 +249,24 @@
       <p>整页只有一个文件，不依赖任何外部资源，改起来毫无负担。</p>
     </article>
 
-    <article class="card wide">
+    <article class="card wide" id="search">
       <span class="num">03</span>
+      <h2>搜别人的仓库</h2>
+      <p>输入关键词找 GitHub 上的仓库；或者直接输入 <code>owner/repo</code>（例如 <code>torvalds/linux</code>），把那个仓库里的文件列出来，再按文件名筛选。</p>
+      <form id="gh-form" class="search-bar" autocomplete="off">
+        <input id="gh-q" type="search" placeholder="搜索仓库，或输入 owner/repo 查看文件" aria-label="搜索 GitHub 仓库或文件" enterkeyhint="search">
+        <button id="gh-btn" type="submit">搜索</button>
+      </form>
+      <div class="search-tools">
+        <span id="gh-status" class="status" role="status" aria-live="polite"></span>
+        <button id="gh-back" type="button" class="mini" hidden>← 返回仓库搜索</button>
+      </div>
+      <ul id="gh-results" class="results" hidden></ul>
+      <p class="hint">文件列表来自 GitHub 公开接口（匿名访问每小时 60 次）；全文代码搜索需要登录令牌，这里按文件路径筛选。</p>
+    </article>
+
+    <article class="card wide">
+      <span class="num">04</span>
       <h2>联系我</h2>
       <p>GitHub：<a href="https://github.com/liweihai12369">@liweihai12369</a>　·　站点：<a href="https://liweihai12369.github.io/mylibretv2026/">liweihai12369.github.io/mylibretv2026</a></p>
     </article>
@@ -208,5 +277,189 @@
     <span>用 GitHub Pages 托管</span>
   </footer>
 </main>
+<script>
+(function () {
+  var API = 'https://api.github.com';
+  var form = document.getElementById('gh-form');
+  var input = document.getElementById('gh-q');
+  var btn = document.getElementById('gh-btn');
+  var statusEl = document.getElementById('gh-status');
+  var listEl = document.getElementById('gh-results');
+  var backBtn = document.getElementById('gh-back');
+  var state = { repo: null, files: [], query: '', loading: false };
+  var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+  function setStatus(text) { statusEl.textContent = text; }
+  function setLoading(on) { state.loading = on; btn.disabled = on; }
+
+  function ghFetch(path) {
+    return fetch(API + path, { headers: { Accept: 'application/vnd.github+json' } }).then(function (res) {
+      if (res.ok) return res.json();
+      if (res.status === 404) throw new Error('仓库不存在，或它是私有的');
+      if (res.status === 422) throw new Error('输入有误，换个关键词试试');
+      if (res.status === 403 || res.status === 429) {
+        var reset = Number(res.headers.get('X-RateLimit-Reset'));
+        var msg = 'GitHub 匿名接口的调用次数用完了';
+        if (reset) msg += '，约 ' + Math.max(1, Math.ceil((reset * 1000 - Date.now()) / 60000)) + ' 分钟后恢复';
+        throw new Error(msg);
+      }
+      throw new Error('请求失败（' + res.status + '）');
+    });
+  }
+
+  function readCache(fullName) {
+    try {
+      var raw = localStorage.getItem('gh-tree:' + fullName);
+      if (!raw) return null;
+      var obj = JSON.parse(raw);
+      if (!obj || !Array.isArray(obj.files)) return null;
+      if (Date.now() - obj.t > 30 * 60 * 1000) return null;
+      return obj.files;
+    } catch (e) { return null; }
+  }
+  function writeCache(fullName, files) {
+    try { localStorage.setItem('gh-tree:' + fullName, JSON.stringify({ t: Date.now(), files: files })); } catch (e) {}
+  }
+
+  function renderRepos(items) {
+    listEl.replaceChildren();
+    items.forEach(function (repo) {
+      var li = document.createElement('li');
+      var title = document.createElement('a');
+      title.className = 'result-title';
+      title.href = repo.html_url;
+      title.target = '_blank';
+      title.rel = 'noopener';
+      title.textContent = repo.full_name;
+      li.appendChild(title);
+
+      if (repo.description) {
+        var d = document.createElement('p');
+        d.className = 'result-desc';
+        d.textContent = repo.description;
+        li.appendChild(d);
+      }
+
+      var meta = document.createElement('div');
+      meta.className = 'result-meta';
+      var parts = [];
+      if (typeof repo.stargazers_count === 'number') parts.push('★ ' + repo.stargazers_count.toLocaleString('zh-CN'));
+      if (repo.language) parts.push(repo.language);
+      meta.textContent = parts.join(' · ');
+      li.appendChild(meta);
+
+      var view = document.createElement('button');
+      view.type = 'button';
+      view.className = 'mini';
+      view.textContent = '查看文件 →';
+      view.addEventListener('click', function () { loadRepo(repo.full_name); });
+      li.appendChild(view);
+
+      listEl.appendChild(li);
+    });
+    listEl.hidden = false;
+  }
+
+  function renderFiles() {
+    var q = state.query.trim().toLowerCase();
+    var matched = q ? state.files.filter(function (p) { return p.toLowerCase().indexOf(q) !== -1; }) : state.files;
+    var MAX = 200;
+    listEl.replaceChildren();
+
+    if (!matched.length) {
+      setStatus('在 ' + state.repo + ' 里没找到文件名包含「' + state.query + '」的文件');
+      listEl.hidden = true;
+      return;
+    }
+
+    setStatus(state.repo + '：共 ' + state.files.length + ' 个文件' +
+      (q ? '，匹配 ' + matched.length + ' 个' : '') +
+      (matched.length > MAX ? '（只显示前 ' + MAX + ' 个）' : ''));
+
+    matched.slice(0, MAX).forEach(function (p) {
+      var li = document.createElement('li');
+      var a = document.createElement('a');
+      a.className = 'file-link';
+      a.href = 'https://github.com/' + state.repo + '/blob/HEAD/' +
+        p.split('/').map(encodeURIComponent).join('/');
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.textContent = p;
+      li.appendChild(a);
+      listEl.appendChild(li);
+    });
+    listEl.hidden = false;
+  }
+
+  function searchRepos(q) {
+    setLoading(true);
+    setStatus('正在搜索仓库…');
+    listEl.hidden = true;
+    ghFetch('/search/repositories?q=' + encodeURIComponent(q) + '&per_page=8')
+      .then(function (data) {
+        if (!data.items || !data.items.length) { setStatus('没有找到相关仓库，换个关键词试试'); return; }
+        state.repo = null; state.files = []; state.query = '';
+        backBtn.hidden = true;
+        setStatus('找到 ' + Number(data.total_count).toLocaleString('zh-CN') + ' 个仓库，显示前 ' + data.items.length + ' 个');
+        renderRepos(data.items);
+      })
+      .catch(function (e) { setStatus(e.message); listEl.hidden = true; })
+      .then(function () { setLoading(false); });
+  }
+
+  function loadRepo(fullName) {
+    if (!REPO_RE.test(fullName)) { setStatus('格式应为 owner/repo，例如 torvalds/linux'); return; }
+    setLoading(true);
+    setStatus('正在读取 ' + fullName + ' 的文件列表…');
+    listEl.hidden = true;
+    var cached = readCache(fullName);
+    var p = cached
+      ? Promise.resolve({ files: cached, truncated: false })
+      : ghFetch('/repos/' + fullName + '/git/trees/HEAD?recursive=1').then(function (data) {
+          var files = (data.tree || []).filter(function (x) { return x.type === 'blob'; }).map(function (x) { return x.path; });
+          writeCache(fullName, files);
+          return { files: files, truncated: !!data.truncated };
+        });
+    p.then(function (r) {
+      state.repo = fullName;
+      state.files = r.files;
+      state.query = '';
+      input.placeholder = '输入关键字筛选文件名…';
+      input.value = '';
+      backBtn.hidden = false;
+      renderFiles();
+      if (r.truncated) setStatus(statusEl.textContent + '；仓库太大，GitHub 只返回了部分文件');
+    })
+      .catch(function (e) { setStatus(e.message); listEl.hidden = true; })
+      .then(function () { setLoading(false); });
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (state.loading) return;
+    var v = input.value.trim();
+    if (state.repo) {
+      if (!v) { state.query = ''; renderFiles(); return; }
+      if (REPO_RE.test(v) && v !== state.repo) { loadRepo(v); return; }
+      state.query = v;
+      renderFiles();
+      return;
+    }
+    if (!v) return;
+    if (REPO_RE.test(v)) loadRepo(v);
+    else searchRepos(v);
+  });
+
+  backBtn.addEventListener('click', function () {
+    state.repo = null; state.files = []; state.query = '';
+    input.value = '';
+    input.placeholder = '搜索仓库，或输入 owner/repo 查看文件';
+    backBtn.hidden = true;
+    listEl.hidden = true;
+    listEl.replaceChildren();
+    setStatus('');
+  });
+})();
+</script>
 </body>
 </html>

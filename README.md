@@ -5,7 +5,7 @@
 ## 我在学什么
 
 - GitHub 基础操作
-- Markdown 语法
+- Markdown 语法（练手）
 
 ## 联系我
 
